@@ -1,0 +1,69 @@
+name: CI-CD Pipeline - microservice
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build
+        run: ./mvnw -B -DskipTests package
+      - name: Run Unit Tests
+        run: ./mvnw test
+      - name: Code Coverage
+        run: ./mvnw jacoco:report
+      - name: Generate SBOM
+        run: cyclonedx-bom -o sbom.xml
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v3
+        with:
+          name: sbom
+          path: sbom.xml
+      - name: SAST - Snyk
+        uses: snyk/actions@master
+        with:
+          args: test --all-projects
+      - name: Build Docker Image
+        run: docker build -t ghcr.io/org/microservice:${{ github.sha }} .
+      - name: Push Image
+        uses: docker/login-action@v2
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Deploy to Staging
+        uses: azure/k8s-deploy@v4
+        with:
+          manifests: k8s/deployment.yaml
+  dast:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run DAST (OWASP ZAP)
+        run: |
+          docker run --rm -v $(pwd):/zap/wrk/:rw owasp/zap2docker-stable zap-baseline.py -t http://staging.example.com -r zap_report.html
+      - name: Upload DAST Report
+        uses: actions/upload-artifact@v3
+        with:
+          name: dast-report
+          path: zap_report.html
+  perf:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run k6 load test
+        run: k6 run --vus 50 --duration 1m tests/load/jobcard_load_test.js
+      - name: Upload perf report
+        uses: actions/upload-artifact@v3
+        with:
+          name: perf-report
+          path: k6-report.html
